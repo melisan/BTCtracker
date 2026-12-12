@@ -220,7 +220,8 @@
       catch (error) { status.textContent = error.message; }
       finally { save.disabled = false; input.disabled = false; }
     });
-    box.append(input, save, status);
+    const cancel = button("취소", () => { input.value = plan.memo || ""; editing = false; status.textContent = ""; });
+    box.append(input, save, cancel, status);
     // Place after the legacy details so the memo is at the very bottom.
     const legacy = document.getElementById("legacy-assets");
     if (legacy) legacy.after(box);
@@ -243,7 +244,7 @@
       try {
         if(!name.value.trim()) throw new Error("항목명을 입력해 주세요.");
         await savePlanChange(p => {p.holdings.push({id:crypto.randomUUID(),label:name.value.trim(),amount:Number(amount.value),kind:kind.value,note:""});});
-        dialog.close();await refresh();
+        dialog.close();editing=false;await refresh();
       }catch(error){status.textContent=error.message;save.disabled=false;cancel.disabled=false;}
     });dialog.showModal();
   }
