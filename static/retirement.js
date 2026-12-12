@@ -155,6 +155,7 @@
     finally { busy = false; }
   }
   function render() {
+    document.getElementById("ret-memo")?.remove();
     root.replaceChildren();
     if (!current.initialized) { root.append(el("h1", "은퇴자산 현황"), el("p", "원본 자료를 보존하면서 은퇴자산 대사를 준비 중입니다.")); return; }
     const {plan, summary: s, ledger} = current;
@@ -175,7 +176,7 @@
     const originalDetails = el("details"); originalDetails.append(el("summary", "전체 원본 계좌 · 처음 금액 보기"), table(["명의", "항목", "계좌", "원본 금액", "만기", "기재 이자"], accountRows(plan.origin.accounts, plan, false))); origin.append(originalDetails);
 
     const holdings = section("ret-holdings", "현재 보유자산", `확인된 보유금액 기준일: ${plan.holdings_as_of || plan.baseline.date}. BTC는 기록값이며 실시간 시세가 아닙니다. 주택 보증금은 소비가 아니라 보유자산입니다.`);
-    holdings.append(button("보유금액 수정", () => editor("holdings")));
+    holdings.append(button("보유금액 수정", () => editor("holdings")), button("보유항목 추가", () => addHolding()));
     const names = {btc: "BTC · 기록값", housing: "주택 보증금", liquid: "유동 계좌", other: "기타 보유"};
     holdings.append(table(["보유 항목", "분류", "확인 금액", "내용"], plan.holdings.map(r => [r.label, names[r.kind], fmt(r.amount), r.note || "—"])));
     holdings.append(cards([["은행에 남은 예치금", s.bank_total], ["현재 유동자금 · 계산잔액", s.liquid_projected], ["보유자산 합계", s.holdings_total]]));
@@ -187,7 +188,7 @@
 
     const spend = section("ret-spending", "가계부 연동 · 홍천지출 실제 누계", "가계부의 홍천지출 유형 및 홍천 분류 항목을 자동 반영합니다. 예산이나 미래 예상비용이 아닌 기록된 지급액입니다. 메모 기반 분류이며 원문을 함께 제공합니다.");
     const link = el("a", "가계부 거래 내역 열기"); link.href = "https://harmonious-love-production-a253.up.railway.app/transactions"; link.target = "_blank"; link.rel = "noopener noreferrer"; spend.append(link);
-    if (!ledger.rows) {spend.append(el("p", ledger.error, "ret-warning")); return;}
+    if (!ledger.rows) {spend.append(el("p", ledger.error, "ret-warning")); renderMemo(plan); return;}
     const rows = ledger.rows.filter(r => r.date <= s.today), groups = new Map();
     rows.forEach(row => {const list = groups.get(row.spending_category) || []; list.push(row); groups.set(row.spending_category, list);});
     spend.append(cards([["홍천지출 누계", s.minor_total, `전체 ${rows.length}건 · 정산·상환 포함`]]));
@@ -198,6 +199,53 @@
     }
     const months = new Map(); rows.forEach(r => {const key=r.date.slice(0,7); months.set(key,(months.get(key)||0)+Math.abs(r.amount));});
     const monthly = el("details"); monthly.append(el("summary", "월별 홍천지출 누계"), table(["월", "지급액"], [...months].sort().map(([m,v])=>[m,fmt(v)]))); spend.append(monthly);
+    renderMemo(plan);
+  }
+  async function savePlanChange(change) {
+    const {document: doc} = await get("records");
+    if (JSON.stringify(doc.retirement) !== JSON.stringify(current.plan)) throw new Error("다른 화면에서 자료가 변경됐습니다. 새로고침 후 다시 시도해 주세요.");
+    change(doc.retirement);
+    const response = await fetch("/asset-status/records", {method:"PUT",headers:{"Content-Type":"application/json","X-Asset-Request":"1"},body:JSON.stringify(doc)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "저장하지 못했습니다.");
+  }
+  function renderMemo(plan) {
+    const box = section("ret-memo", "메모", "자산 관련 메모를 입력하고 저장하세요.");
+    const input = el("textarea"); input.rows = 6; input.maxLength = 10000; input.className = "section-note"; input.value = plan.memo || ""; input.setAttribute("aria-label","자산 메모");
+    const status = el("p", "", "hint");
+    input.addEventListener("input", () => { editing = true; status.textContent = "저장되지 않은 변경사항"; });
+    const save = button("메모 저장", async () => {
+      save.disabled = true; input.disabled = true; editing = true;
+      try { await savePlanChange(p => {p.memo = input.value;}); editing = false; await refresh(); }
+      catch (error) { status.textContent = error.message; }
+      finally { save.disabled = false; input.disabled = false; }
+    });
+    box.append(input, save, status);
+    // Place after the legacy details so the memo is at the very bottom.
+    const legacy = document.getElementById("legacy-assets");
+    if (legacy) legacy.after(box);
+  }
+  function addHolding() {
+    if (editing) return;
+    editing = true;
+    const dialog = el("dialog", null, "ret-editor"), form = el("form");
+    const name = el("input"); name.required = true; name.maxLength = 1000;
+    const amount = el("input"); amount.type = "number"; amount.min = "0"; amount.max = "9000000000000000"; amount.step = "1"; amount.required = true;
+    const kind = el("select");
+    for (const [value,label] of [["liquid","유동 계좌"],["other","기타 보유"],["btc","BTC"],["housing","주택 보증금"]]) {const option = el("option",label); option.value=value; kind.append(option);}
+    const status = el("p", "", "ret-warning"), save = el("button","저장"), cancel = button("취소",()=>dialog.close());
+    save.type = "submit";
+    for (const [label,control] of [["보유 항목",name],["금액 (원)",amount],["분류",kind]]) {const wrapper=el("label",label);wrapper.append(control);form.append(wrapper);}
+    form.prepend(el("h2","보유항목 추가"));form.append(status,save,cancel);dialog.append(form);root.append(dialog);
+    dialog.addEventListener("close",()=>{editing=false;dialog.remove();});
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();save.disabled=true;cancel.disabled=true;
+      try {
+        if(!name.value.trim()) throw new Error("항목명을 입력해 주세요.");
+        await savePlanChange(p => {p.holdings.push({id:crypto.randomUUID(),label:name.value.trim(),amount:Number(amount.value),kind:kind.value,note:""});});
+        dialog.close();await refresh();
+      }catch(error){status.textContent=error.message;save.disabled=false;cancel.disabled=false;}
+    });dialog.showModal();
   }
   function editor(field) {
     if (editing) return;
